@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -269,17 +270,32 @@ impl SettingsFile {
 /// Windows, `~/Library/Application Support/EternalMonitor` elsewhere). Used for settings, the
 /// session log, and AMF diagnostics so they keep working when the app is installed read-only
 /// under `Program Files`. Returns `None` only if neither `APPDATA` nor `HOME` is set.
+///
+/// 青匣改动：环境变量 `ETERNAL_APP_DATA_DIR` 非空时，直接以它作为数据目录（不再拼
+/// `EternalMonitor`），使宿主与已安装的原版互不干扰。
 pub fn app_data_dir() -> Option<PathBuf> {
-    let base = std::env::var("APPDATA")
-        .ok()
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var("HOME").ok().map(|home| {
-                PathBuf::from(home)
-                    .join("Library")
-                    .join("Application Support")
-            })
-        })?;
+    app_data_dir_from(
+        std::env::var_os("ETERNAL_APP_DATA_DIR"),
+        std::env::var_os("APPDATA"),
+        std::env::var_os("HOME"),
+    )
+}
+
+fn app_data_dir_from(
+    override_dir: Option<OsString>,
+    appdata: Option<OsString>,
+    home: Option<OsString>,
+) -> Option<PathBuf> {
+    if let Some(dir) = override_dir.filter(|dir| !dir.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    let base = appdata.map(PathBuf::from).or_else(|| {
+        home.map(|home| {
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+        })
+    })?;
     Some(base.join(APP_FOLDER))
 }
 

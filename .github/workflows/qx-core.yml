@@ -24,6 +24,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Qingxia script static checks
+        shell: pwsh
+        run: python scripts/test_qingxia_scripts.py
+
       - name: Cache FFmpeg 7.1.1 shared SDK
         id: ffmpeg-cache
         uses: actions/cache@v4

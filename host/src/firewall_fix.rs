@@ -45,7 +45,7 @@ pub const FIX_ARG: &str = "--fix-firewall";
 
 /// The installer's Allow rule, as its `[Run]` section adds it: this name,
 /// inbound, UDP, every profile, enabled.
-pub const ALLOW_NAME: &str = "EternalMonitor Host UDP";
+pub const ALLOW_NAME: &str = "Qingxia SecondScreen Host UDP";
 pub const ALLOW_PROFILES: u32 = DOMAIN | PRIVATE | PUBLIC;
 
 /// A firewall rule as the last read found it. `id` names it for
@@ -806,23 +806,23 @@ mod tests {
         }
     }
 
-    /// The fix's Allow rule is the one the installer's [Run] section adds.
+    /// The fix's Allow rule is the one the Qingxia install script adds.
     #[test]
     fn the_allow_rule_is_the_installers() {
-        let iss = include_str!("../../installer/EternalMonitor.iss");
-        let run = iss
-            .split("\n[Run]")
-            .nth(1)
-            .and_then(|section| section.split("\n[").next())
-            .unwrap();
-        let add = run
+        let script = include_str!("../../installer/qingxia/install-driver.ps1");
+        assert!(
+            script.contains(&format!("$FirewallRule = '{ALLOW_NAME}'")),
+            "install-driver.ps1 names its rule {ALLOW_NAME}"
+        );
+        let add = script
             .lines()
             .find(|line| line.contains("advfirewall firewall add rule"))
             .expect("the installer adds its Allow rule");
-        assert!(add.contains(&format!(r#"name=""{ALLOW_NAME}"""#)), "{add}");
+        assert!(add.contains(r#""name=$FirewallRule""#), "{add}");
+        assert!(add.contains(r#""program=$hostExe""#), "{add}");
         assert!(
-            add.contains(r#"program=""{app}\EternalMonitor-host.exe"""#),
-            "{add}"
+            script.contains(r"$hostExe    = Join-Path $CoreDir 'qx-host.exe'"),
+            "the rule's program is qx-host.exe"
         );
         for part in [
             "dir=in",

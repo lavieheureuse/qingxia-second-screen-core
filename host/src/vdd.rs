@@ -323,8 +323,8 @@ impl DriverTasks {
 }
 
 /// Scheduled task names — must match the ones the installer registers.
-pub const TASK_ENABLE: &str = "EternalMonitor VDD Enable";
-pub const TASK_DISABLE: &str = "EternalMonitor VDD Disable";
+pub const TASK_ENABLE: &str = "Qingxia SecondScreen VDD Enable";
+pub const TASK_DISABLE: &str = "Qingxia SecondScreen VDD Disable";
 
 /// Trigger a pre-registered scheduled task by name. Returns true on success. Missing tasks
 /// (e.g. a build installed without the VDD feature) just log a warning and return false —
@@ -1443,17 +1443,17 @@ mod tests {
     #[test]
     fn task_errors_are_classified_from_the_script_output() {
         for stderr in [
-            "VDD task timed out: EternalMonitor VDD Enable (queued)\r\n",
-            "Previous VDD task timed out: EternalMonitor VDD Disable (queued)",
+            "VDD task timed out: Qingxia SecondScreen VDD Enable (queued)\r\n",
+            "Previous VDD task timed out: Qingxia SecondScreen VDD Disable (queued)",
         ] {
             assert_eq!(TaskOutcome::from_stderr(stderr), TaskOutcome::Queued);
         }
         assert_eq!(
-            TaskOutcome::from_stderr("VDD task timed out: EternalMonitor VDD Enable (in progress)"),
+            TaskOutcome::from_stderr("VDD task timed out: Qingxia SecondScreen VDD Enable (in progress)"),
             TaskOutcome::TimedOut
         );
         assert_eq!(
-            TaskOutcome::from_stderr("Previous VDD task timed out: EternalMonitor VDD Disable"),
+            TaskOutcome::from_stderr("Previous VDD task timed out: Qingxia SecondScreen VDD Disable"),
             TaskOutcome::TimedOut
         );
         assert_eq!(
@@ -1468,7 +1468,7 @@ mod tests {
         );
         // The Enable task says what it found wrong with the device.
         assert_eq!(
-            TaskOutcome::from_stderr("VDD task failed: EternalMonitor VDD Enable, result=5"),
+            TaskOutcome::from_stderr("VDD task failed: Qingxia SecondScreen VDD Enable, result=5"),
             TaskOutcome::Failed(Some(crate::vdd_device::DeviceState::NoMonitor))
         );
     }

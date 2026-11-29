@@ -733,11 +733,11 @@ mod tests {
         // Task Scheduler's own codes are not device states.
         assert_eq!(DeviceState::from_task_result(0x41301), None);
         assert_eq!(
-            from_task_stderr("VDD task failed: EternalMonitor VDD Enable, result=152"),
+            from_task_stderr("VDD task failed: Qingxia SecondScreen VDD Enable, result=152"),
             Some(DeviceState::Problem(52))
         );
         assert_eq!(
-            from_task_stderr("VDD task failed: EternalMonitor VDD Enable, result=1"),
+            from_task_stderr("VDD task failed: Qingxia SecondScreen VDD Enable, result=1"),
             None
         );
         assert_eq!(from_task_stderr("Previous VDD task timed out: x"), None);

@@ -11,6 +11,10 @@
 
 - 数据目录：`settings::app_data_dir()` 支持环境变量 `ETERNAL_APP_DATA_DIR`（非空时直接作为数据目录，不拼 `EternalMonitor`），避免与已安装的原版互相干扰。
 
+- 计划任务改名 `Qingxia SecondScreen VDD Enable/Disable`（`vdd.rs` 常量与测试），防火墙规则改名 `Qingxia SecondScreen Host UDP`（`firewall_fix.rs::ALLOW_NAME`，其测试改为核对 `installer/qingxia/install-driver.ps1`）；`firewall.rs` 中的测试仍模拟上游 .iss，未改。
+- 新增 `installer/qingxia/install-driver.ps1`、`uninstall-driver.ps1`（管理员运行，替代 Inno 安装器；结果写入 `-ResultFile` JSON），静态检查 `scripts/test_qingxia_scripts.py` 已加入 qx-core.yml。
+- `installer/scripts/vdd-tasks-remove.ps1` 新增 `-TaskNamePrefix` 参数（默认值保持上游）。
+
 （后续改动请在此追加）
 
 ## 合并上游

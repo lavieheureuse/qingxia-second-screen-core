@@ -4,10 +4,16 @@
 # We disable (not enable) the device here so that if the subsequent driver uninstall step fails
 # partway, the VDD can't be left behind as a phantom monitor. If the driver uninstall succeeds the
 # device disappears anyway.
+#
+# -TaskNamePrefix must match the one given to vdd-tasks-setup.ps1 (default: upstream's).
 
+param(
+    [ValidatePattern('^[A-Za-z0-9 -]+$')]
+    [string]$TaskNamePrefix = 'EternalMonitor VDD'
+)
 $ErrorActionPreference = 'SilentlyContinue'
 
-foreach ($task in 'EternalMonitor VDD Enable', 'EternalMonitor VDD Disable') {
+foreach ($task in "$TaskNamePrefix Enable", "$TaskNamePrefix Disable") {
     Unregister-ScheduledTask -TaskName $task -Confirm:$false
 }
 

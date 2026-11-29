@@ -73,7 +73,7 @@ class QingxiaScripts(unittest.TestCase):
         self.assertIn("ReparsePoint", text)
 
     def test_marker_lives_under_programdata_and_is_passed_on(self):
-        marker_line = r"\$Marker\s*= Join-Path \$DataDir 'driver\installed-by-eternalmonitor\.txt'"
+        marker_line = r"\$Marker\s*= Join-Path \$DataDir 'driver[\\]installed-by-eternalmonitor\.txt'"
         install = read("install-driver.ps1")
         self.assertRegex(install, marker_line)
         self.assertIn("'-Marker', $Marker", install)

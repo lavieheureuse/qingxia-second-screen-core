@@ -337,6 +337,9 @@ fn run_task(task: &str, progress: &mut dyn FnMut()) -> TaskOutcome {
         warn!(task, ?outcome, "Simulating a failed VDD task");
         return outcome;
     }
+    if task == TASK_DISABLE {
+        detach_before_disable(progress);
+    }
     let started = Instant::now();
     // An Enable that timed out here can still be running in Task Scheduler;
     // each direction waits for the other first, so the last request wins.
@@ -424,6 +427,116 @@ fn run_task(task: &str, progress: &mut dyn FnMut()) -> TaskOutcome {
             TaskOutcome::Failed(None)
         }
     }
+}
+
+/// How long to wait for Windows to drop the virtual display from the desktop,
+/// then how long to let the layout settle before the device is disabled.
+#[cfg(windows)]
+const DETACH_WAIT: Duration = Duration::from_secs(3);
+#[cfg(windows)]
+const DETACH_SETTLE: Duration = Duration::from_secs(3);
+
+/// What to do with the active display paths before the Disable task.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+enum DetachPlan {
+    /// The virtual display is not on the desktop.
+    Nothing,
+    /// It is the only screen on the desktop: taking it off would leave none.
+    OnlyScreen,
+    /// Take these paths (the virtual display's) off the desktop first.
+    Detach,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn detach_plan(is_vdd: &[bool]) -> DetachPlan {
+    let vdd = is_vdd.iter().filter(|v| **v).count();
+    if vdd == 0 {
+        DetachPlan::Nothing
+    } else if vdd == is_vdd.len() {
+        DetachPlan::OnlyScreen
+    } else {
+        DetachPlan::Detach
+    }
+}
+
+/// Take the virtual display off the desktop before its device is disabled.
+///
+/// Qingxia: on some hybrid-graphics laptops (Intel Iris Xe + NVIDIA, Windows 11
+/// 24H2) disabling the IddCx device while it is still on the desktop froze the
+/// screen and input until a reboot. Taking it off the desktop first and letting
+/// the layout settle, then disabling, did not (A/B tested on the affected PC).
+/// The change is applied without SDC_SAVE_TO_DATABASE, so Windows still extends
+/// onto the virtual display the next time it is enabled.
+#[cfg(windows)]
+fn detach_before_disable(progress: &mut dyn FnMut()) {
+    use crate::vdd_snapshot::{display_config, is_vdd_monitor, monitor_path};
+    use windows::Win32::Devices::Display::{
+        SetDisplayConfig, QDC_ONLY_ACTIVE_PATHS, SDC_ALLOW_CHANGES, SDC_APPLY,
+        SDC_USE_SUPPLIED_DISPLAY_CONFIG,
+    };
+    /// `DISPLAYCONFIG_PATH_ACTIVE`.
+    const PATH_ACTIVE: u32 = 1;
+    /// `DISPLAYCONFIG_PATH_MODE_IDX_INVALID`.
+    const MODE_IDX_INVALID: u32 = u32::MAX;
+
+    let started = Instant::now();
+    let Some((mut paths, modes)) = display_config(QDC_ONLY_ACTIVE_PATHS) else {
+        warn!("Could not read the display layout before disabling the virtual display");
+        return;
+    };
+    let is_vdd: Vec<bool> = paths
+        .iter()
+        .map(|path| is_vdd_monitor(&monitor_path(path)))
+        .collect();
+    match detach_plan(&is_vdd) {
+        DetachPlan::Nothing => return,
+        DetachPlan::OnlyScreen => {
+            info!("The virtual display is the only screen on the desktop — disabling it as it is");
+            return;
+        }
+        DetachPlan::Detach => {}
+    }
+    for (path, vdd) in paths.iter_mut().zip(&is_vdd) {
+        if *vdd {
+            path.flags &= !PATH_ACTIVE;
+            path.sourceInfo.Anonymous.modeInfoIdx = MODE_IDX_INVALID;
+            path.targetInfo.Anonymous.modeInfoIdx = MODE_IDX_INVALID;
+        }
+    }
+    let code = unsafe {
+        SetDisplayConfig(
+            Some(paths.as_slice()),
+            Some(modes.as_slice()),
+            SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_APPLY | SDC_ALLOW_CHANGES,
+        )
+    };
+    if code != 0 {
+        warn!(code, "Could not take the virtual display off the desktop — disabling it as it is");
+        return;
+    }
+    let on_desktop = || {
+        display_config(QDC_ONLY_ACTIVE_PATHS).is_some_and(|(paths, _)| {
+            paths
+                .iter()
+                .any(|path| is_vdd_monitor(&monitor_path(path)))
+        })
+    };
+    while on_desktop() && started.elapsed() < DETACH_WAIT {
+        progress();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let left = !on_desktop();
+    let settle_until = Instant::now() + DETACH_SETTLE;
+    while Instant::now() < settle_until {
+        progress();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    info!(
+        left_desktop = left,
+        took_ms = started.elapsed().as_millis() as u64,
+        "Took the virtual display off the desktop before disabling it"
+    );
 }
 
 /// Debug builds only, to check the failure paths on a PC whose tasks work:
@@ -705,6 +818,16 @@ fn log_screens(warn: bool, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_virtual_display_comes_off_the_desktop_only_when_another_screen_stays() {
+        assert_eq!(detach_plan(&[]), DetachPlan::Nothing);
+        assert_eq!(detach_plan(&[false]), DetachPlan::Nothing);
+        assert_eq!(detach_plan(&[false, false]), DetachPlan::Nothing);
+        assert_eq!(detach_plan(&[true]), DetachPlan::OnlyScreen);
+        assert_eq!(detach_plan(&[false, true]), DetachPlan::Detach);
+        assert_eq!(detach_plan(&[true, false, false]), DetachPlan::Detach);
+    }
 
     #[test]
     fn a_device_already_off_is_not_disabled_again() {

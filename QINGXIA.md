@@ -19,6 +19,8 @@
 
 - 打包发布：`scripts/qingxia/package-core.ps1` 组装 `qx-second-screen-core-<版本>-win-x64.zip`（qx-host.exe、FFmpeg DLL、driver/vdd-setup-x64.exe（固定哈希校验）、scripts、LICENSES、manifest.json）并生成 `SHA256SUMS.txt`；`qx-core.yml` 在 workflow_dispatch 时上传 artifact，推送 `qx-v*` tag 时再发布 Release。许可证在 `installer/qingxia/LICENSES/`。
 
+- 关闭虚拟显示前先摘下：`vdd.rs::run_task` 运行 Disable 任务前调用 `detach_before_disable`，用 `SetDisplayConfig`（不带 `SDC_SAVE_TO_DATABASE`）把仍在桌面上的虚拟显示路径设为非活动，等其离开桌面并稳定 3 秒后再禁用设备；虚拟显示是唯一屏幕或摘下失败时按原样禁用。原因：Intel Iris Xe + NVIDIA 混合显卡笔记本（Win11 24H2）上，直接禁用仍在桌面上的 IddCx 设备会让画面和输入卡死到必须重启，先摘下再禁用则正常（2026-11-29 A/B 实测）。
+
 （后续改动请在此追加）
 
 ## 合并上游

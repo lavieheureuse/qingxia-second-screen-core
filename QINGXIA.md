@@ -17,6 +17,8 @@
 - 安全加固：install-driver.ps1 把辅助脚本复制到受保护的 `%ProgramData%\Qingxia\SecondScreen\scripts`（继承关闭，SYSTEM/Administrators 完全控制，Users 只读执行），SYSTEM 计划任务只执行该副本；驱动归属标记也存放在该目录（`-Marker` 参数加入 `vdd-driver-remove.ps1`/`vdd-driver-repair.ps1`，默认值保持上游）；失败时仍会关闭虚拟显示并检查显示布局；卸载脚本在任务移除成功后删除该目录（用 `rd /s /q`，不跟随联接点）。
 - 控制模式 `--control-stdio`：新模块 `host/src/control_stdio.rs`，`main.rs` 少量接线（标注 `// 青匣:`）。视同 `ETERNAL_HEADLESS=1`，但不分配控制台、不装 Ctrl 处理；stdout 只输出行式 JSON 协议（ready/pairing/status/error），控制台日志改走 stderr；stdin 收 set-config/disconnect/shutdown，stdin EOF 等同 shutdown；监听端口被占用时报 `PORT_IN_USE`，退出码 2；本模式不传声音；端口参数可写在 `--control-stdio` 之后。qx-core.yml 新增两个冒烟步骤。
 
+- 打包发布：`scripts/qingxia/package-core.ps1` 组装 `qx-second-screen-core-<版本>-win-x64.zip`（qx-host.exe、FFmpeg DLL、driver/vdd-setup-x64.exe（固定哈希校验）、scripts、LICENSES、manifest.json）并生成 `SHA256SUMS.txt`；`qx-core.yml` 在 workflow_dispatch 时上传 artifact，推送 `qx-v*` tag 时再发布 Release。许可证在 `installer/qingxia/LICENSES/`。
+
 （后续改动请在此追加）
 
 ## 合并上游

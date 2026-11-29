@@ -149,6 +149,13 @@ class QingxiaScripts(unittest.TestCase):
         self.assertIn("vdd-toggle.ps1", body)
         self.assertIn("Test-OwnedProtected $DataDir", body)
 
+    def test_vendor_setup_not_waited_with_start_process_wait(self):
+        code = self.code_lines("install-driver.ps1")
+        call = next(line for line in code.splitlines() if "Start-Process" in line and "$vddSetup" in line)
+        self.assertNotRegex(call, r"(?i)-Wait")
+        self.assertIn("-PassThru", call)
+        self.assertIn("$p.WaitForExit(", code)
+
     def test_uninstall_keeps_folder_when_task_removal_fails(self):
         code = self.code_lines("uninstall-driver.ps1")
         self.assertIn("$tasksOk = ($LASTEXITCODE -eq 0)", code)

@@ -212,7 +212,9 @@ try {
             return
         }
         if (-not (Test-Path -LiteralPath $vddSetup)) { $script:driverFailed = $true; throw "缺少驱动安装程序：$vddSetup" }
-        $p = Start-Process -FilePath $vddSetup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+        # 不用 -Wait：PS 5.1 的 -Wait 会等整个进程树，安装程序若留下子进程会一直挂起。
+        $p = Start-Process -FilePath $vddSetup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru
+        if (-not $p.WaitForExit(600000)) { $script:driverFailed = $true; throw 'Virtual Display Driver 安装程序超过 10 分钟仍未结束。' }
         Write-Output "vdd-setup-x64.exe 退出码 $($p.ExitCode)"
         $registration = Get-VddRegistration
         if (-not $registration) { $script:driverFailed = $true; throw 'Virtual Display Driver 安装后未在系统中登记。' }

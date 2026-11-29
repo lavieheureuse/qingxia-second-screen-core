@@ -1,9 +1,13 @@
-﻿# 青匣副屏：驱动 / 计划任务 / 防火墙安装脚本（替代上游 Inno Setup 安装器）。
+﻿﻿# 青匣副屏：驱动 / 计划任务 / 防火墙安装脚本（替代上游 Inno Setup 安装器）。
 # 必须以管理员运行（轻匣插件用 Start-Process -Verb RunAs 启动）。
 # 目录布局：<CoreDir>\qx-host.exe、<CoreDir>\driver\vdd-setup-x64.exe、<CoreDir>\scripts\*.ps1
 # 步骤与顺序对应 installer/EternalMonitor.iss 的 [Run] 段与 [Code] 过程。
 # 结果写入 -ResultFile（UTF-8 JSON）：{ok, driverInstalled, tasksRegistered, firewall, error}
 # 退出码：0 成功，1 失败。
+#
+# 安全：计划任务以 SYSTEM 运行 vdd-toggle.ps1，而 CoreDir 位于用户可写目录。因此把辅助脚本复制到
+# %ProgramData%\Qingxia\SecondScreen\scripts（ACL 受保护：仅 SYSTEM/管理员可写，用户只读执行），
+# 计划任务只执行这份副本。驱动归属标记也存放在该目录，不随内核更新丢失。
 param(
     [Parameter(Mandatory = $true)][string]$CoreDir,
     [Parameter(Mandatory = $true)][string]$ResultFile
@@ -19,11 +23,19 @@ $VddRegKeys   = @(
 )
 $PowerShellExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $NetshExe      = Join-Path $env:SystemRoot 'System32\netsh.exe'
-$ScriptsDir    = $PSScriptRoot
+$OwnScripts    = @('install-driver.ps1', 'uninstall-driver.ps1')
+
+$ProgramDataRoot = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Qingxia'
+$DataDir         = Join-Path $ProgramDataRoot 'SecondScreen'
+$DataScripts     = Join-Path $DataDir 'scripts'
+$Marker          = Join-Path $DataDir 'driver\installed-by-eternalmonitor.txt'
+$ScriptsDir      = $PSScriptRoot   # 复制成功后改为 $DataScripts
 
 $state = [ordered]@{
     ok = $false; driverInstalled = $false; tasksRegistered = $false; firewall = $false; error = $null
 }
+$script:firstError = $null
+$script:driverFailed = $false
 
 function Write-Result {
     $dir = Split-Path -Parent $ResultFile
@@ -32,11 +44,12 @@ function Write-Result {
     [IO.File]::WriteAllText($ResultFile, $json, (New-Object Text.UTF8Encoding($false)))
 }
 
-function Stop-Install([string]$Message) {
-    $state.ok = $false
-    $state.error = $Message
-    Write-Result
-    exit 1
+# 记录第一个致命错误并继续后续步骤（上游在驱动失败后仍会注册任务、关闭设备、检查显示布局）。
+function Invoke-Step([scriptblock]$Body) {
+    try { & $Body } catch {
+        if (-not $script:firstError) { $script:firstError = $_.Exception.Message }
+        Write-Output ('步骤失败：' + $_.Exception.Message)
+    }
 }
 
 # 对应 [Code] IsWindows11：Windows 10 上驱动校验/修复失败不致命（宿主会退回镜像模式）。
@@ -44,13 +57,14 @@ function Test-Windows11 {
     try { return ([int](Get-CimInstance Win32_OperatingSystem).BuildNumber -ge 22000) } catch { return $true }
 }
 
-# 对应 FailVddStep：Win11 失败即终止，Win10 仅记录后继续。
+# 对应 FailVddStep：Win11 失败即记录，Win10 仅提示后继续。
 function Fail-VddStep([string]$Message) {
     if (-not (Test-Windows11)) {
         Write-Output "Windows 10：虚拟显示驱动步骤失败，继续安装：$Message"
         return
     }
-    Stop-Install $Message
+    $script:driverFailed = $true
+    throw $Message
 }
 
 # 对应 ReadVddRegistration：64 位视图优先，其次 32 位视图。
@@ -61,7 +75,7 @@ function Get-VddRegistration {
 
 function Invoke-Script([string]$Name, [string[]]$ScriptArgs) {
     $path = Join-Path $ScriptsDir $Name
-    if (-not (Test-Path -LiteralPath $path)) { Stop-Install "缺少脚本文件：$Name" }
+    if (-not (Test-Path -LiteralPath $path)) { throw "缺少脚本文件：$Name" }
     & $PowerShellExe -NoProfile -ExecutionPolicy Bypass -File $path @ScriptArgs | Out-Host
     return $LASTEXITCODE
 }
@@ -74,84 +88,151 @@ function Test-VddDriver {
     }
 }
 
+# 受保护目录：关闭继承；SYSTEM、Administrators 完全控制；Users 只读+执行；所有者为 Administrators。
+function Set-ProtectedAcl([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "拒绝使用重解析点目录：$Path" }
+    $system = New-Object Security.Principal.SecurityIdentifier('S-1-5-18')
+    $admins = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
+    $users  = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-545')
+    $inherit = [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
+    $none = [Security.AccessControl.PropagationFlags]::None
+    $allow = [Security.AccessControl.AccessControlType]::Allow
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetOwner($admins)
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($system, 'FullControl', $inherit, $none, $allow)))
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($admins, 'FullControl', $inherit, $none, $allow)))
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($users, 'ReadAndExecute', $inherit, $none, $allow)))
+    Set-Acl -LiteralPath $Path -AclObject $acl
+}
+
+# 创建/重置 ProgramData 目录并复制辅助脚本。已存在的目录一律重置 ACL 并清空（保留归属标记内容）。
+function Initialize-DataDir {
+    foreach ($dir in @($ProgramDataRoot, $DataDir)) {
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        Set-ProtectedAcl $dir
+    }
+    $savedMarker = $null
+    if (Test-Path -LiteralPath $Marker -PathType Leaf) { $savedMarker = [IO.File]::ReadAllText($Marker) }
+    foreach ($child in Get-ChildItem -LiteralPath $DataDir -Force) {
+        # 重解析点（符号链接/联接点）只删链接本身，绝不跟随进入。
+        if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            if ($child.PSIsContainer) { [IO.Directory]::Delete($child.FullName) } else { [IO.File]::Delete($child.FullName) }
+        } else {
+            Remove-Item -LiteralPath $child.FullName -Recurse -Force
+        }
+    }
+    New-Item -ItemType Directory -Path $DataScripts -Force | Out-Null
+    New-Item -ItemType Directory -Path (Split-Path -Parent $Marker) -Force | Out-Null
+    if ($null -ne $savedMarker) { [IO.File]::WriteAllText($Marker, $savedMarker) }
+    foreach ($file in Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1' -File) {
+        if ($OwnScripts -contains $file.Name) { continue }
+        Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $DataScripts $file.Name) -Force
+    }
+}
+
+$dataReady = $false
+$layoutFile = $null
+$taskMarker = $null
 try {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $isAdmin = ([Security.Principal.WindowsPrincipal]$identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-    if (-not $isAdmin) { Stop-Install '需要管理员权限运行此脚本。' }
+    if (-not $isAdmin) { throw '需要管理员权限运行此脚本。' }
 
-    $CoreDir    = (Resolve-Path -LiteralPath $CoreDir).ProviderPath.TrimEnd('\')
+    $CoreDir  = (Resolve-Path -LiteralPath $CoreDir).ProviderPath.TrimEnd('\')
     $hostExe    = Join-Path $CoreDir 'qx-host.exe'
-    $vddSetup   = Join-Path $CoreDir 'driver\vdd-setup-x64.exe'
-    $marker     = Join-Path $CoreDir 'driver\installed-by-eternalmonitor.txt'
-    $layoutFile = Join-Path ([IO.Path]::GetTempPath()) ('qx-display-layout-' + [guid]::NewGuid().ToString('N') + '.json')
-    $taskMarker = Join-Path ([IO.Path]::GetTempPath()) ('qx-vdd-tasks-' + [guid]::NewGuid().ToString('N'))
+    $vddSetup = Join-Path $CoreDir 'driver\vdd-setup-x64.exe'
+
+    # 0. 受保护的 ProgramData 目录与脚本副本；之后所有辅助脚本都从副本运行。
+    Invoke-Step {
+        Initialize-DataDir
+        $script:ScriptsDir = $DataScripts
+        $script:dataReady = $true
+    }
+    $layoutFile = Join-Path $DataDir 'display-layout.json'
+    $taskMarker = Join-Path $DataDir 'vdd-tasks-verified'
 
     # 1. 保存当前显示布局（上游忽略其退出码）。
-    [void](Invoke-Script 'display-guard.ps1' @('-Action', 'save', '-Path', $layoutFile))
+    Invoke-Step { [void](Invoke-Script 'display-guard.ps1' @('-Action', 'save', '-Path', $layoutFile)) }
 
     # 2. 仅当驱动不存在时安装（NeedsVddInstall），并登记“由我们安装”（RecordVddOwnership）。
-    $registration = Get-VddRegistration
-    if ($registration) {
-        Write-Output "保留已有的 Virtual Display Driver：$($registration.DisplayVersion)"
-    } else {
-        if (-not (Test-Path -LiteralPath $vddSetup)) { Stop-Install "缺少驱动安装程序：$vddSetup" }
+    Invoke-Step {
+        $registration = Get-VddRegistration
+        if ($registration) {
+            Write-Output "保留已有的 Virtual Display Driver：$($registration.DisplayVersion)"
+            return
+        }
+        if (-not (Test-Path -LiteralPath $vddSetup)) { $script:driverFailed = $true; throw "缺少驱动安装程序：$vddSetup" }
         $p = Start-Process -FilePath $vddSetup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
         Write-Output "vdd-setup-x64.exe 退出码 $($p.ExitCode)"
-        Test-VddDriver
         $registration = Get-VddRegistration
-        if (-not $registration) { Stop-Install 'Virtual Display Driver 安装后未在系统中登记。' }
+        if (-not $registration) { $script:driverFailed = $true; throw 'Virtual Display Driver 安装后未在系统中登记。' }
         $uninstaller = Join-Path $registration.InstallLocation 'unins000.exe'
-        if (-not (Test-Path -LiteralPath $uninstaller)) { Stop-Install 'Virtual Display Driver 安装后缺少其卸载程序。' }
+        if (-not (Test-Path -LiteralPath $uninstaller)) { $script:driverFailed = $true; throw 'Virtual Display Driver 安装后缺少其卸载程序。' }
+        # 登记一出现就写归属标记（先于校验），校验失败也不会让我们装的驱动失去标记。
         # 格式必须与 vdd-driver-remove.ps1 / vdd-driver-repair.ps1 比对的完全一致：卸载程序路径、CRLF、版本号。
         try {
-            [IO.File]::WriteAllText($marker, $uninstaller + "`r`n" + $registration.DisplayVersion)
+            [IO.File]::WriteAllText($Marker, $uninstaller + "`r`n" + $registration.DisplayVersion)
         } catch {
-            Stop-Install '无法记录虚拟显示驱动由本程序安装的标记。'
+            $script:driverFailed = $true
+            throw '无法记录虚拟显示驱动由本程序安装的标记。'
         }
+        Test-VddDriver
     }
 
     # 3. 修复已保留但损坏的驱动（PrepareVddTasks / RepairVddDriver）。
-    #    仅当驱动是我们安装的才会改动；他人安装的驱动保持不动。
-    $code = Invoke-Script 'vdd-driver-repair.ps1' @()
-    if ($code -ne 0) {
-        switch ($code) {
-            10 { $msg = '虚拟显示驱动由其他程序安装，且其所有显示器都无法工作。本程序不会改动他人的驱动。请在对应程序中修复，或在 Windows 设置 > 应用 > 已安装的应用 中卸载“Virtual Display Driver”后重试。' }
-            11 { $msg = '虚拟显示驱动文件缺失。请在 Windows 设置 > 应用 > 已安装的应用 中卸载“Virtual Display Driver”后重试。' }
-            default { $msg = '无法修复虚拟显示驱动。请重启电脑后重试；若仍失败，请在 Windows 设置 > 应用 > 已安装的应用 中卸载“Virtual Display Driver”后重试。' }
+    #    仅当驱动是我们安装的才会改动；他人安装的驱动保持不动。驱动安装已失败则跳过（同上游）。
+    $failedBeforeTasks = [bool]$script:driverFailed
+    if (-not $failedBeforeTasks) {
+        Invoke-Step {
+            $code = Invoke-Script 'vdd-driver-repair.ps1' @('-Marker', $Marker)
+            if ($code -ne 0) {
+                switch ($code) {
+                    10 { $msg = '虚拟显示驱动由其他程序安装，且其所有显示器都无法工作。本程序不会改动他人的驱动。请在对应程序中修复，或在 Windows 设置 > 应用 > 已安装的应用 中卸载“Virtual Display Driver”后重试。' }
+                    11 { $msg = '虚拟显示驱动文件缺失。请在 Windows 设置 > 应用 > 已安装的应用 中卸载“Virtual Display Driver”后重试。' }
+                    default { $msg = '无法修复虚拟显示驱动。请重启电脑后重试；若仍失败，请在 Windows 设置 > 应用 > 已安装的应用 中卸载“Virtual Display Driver”后重试。' }
+                }
+                Fail-VddStep $msg
+            }
         }
-        Fail-VddStep $msg
     }
-    $state.driverInstalled = [bool](Get-VddRegistration)
+    $failedBeforeTasks = [bool]$script:driverFailed
 
-    # 4. 注册计划任务（FinishVddTasks：先试一次，未读回验证则重试一次）。
-    $taskArgs = @('-TaskNamePrefix', $TaskPrefix, '-ResultMarker', $taskMarker)
-    [void](Invoke-Script 'vdd-tasks-setup.ps1' $taskArgs)
-    if (-not (Test-Path -LiteralPath $taskMarker)) {
-        Write-Output '计划任务注册未通过验证，重试一次。'
+    # 4. 注册计划任务（FinishVddTasks：先试一次，未读回验证则重试一次）。任务执行的是 ProgramData 中的副本。
+    Invoke-Step {
+        if (-not $dataReady) { throw '受保护的脚本目录未就绪，无法注册计划任务。' }
+        $taskArgs = @('-TaskNamePrefix', $TaskPrefix, '-ResultMarker', $taskMarker)
         [void](Invoke-Script 'vdd-tasks-setup.ps1' $taskArgs)
+        if (-not (Test-Path -LiteralPath $taskMarker)) {
+            Write-Output '计划任务注册未通过验证，重试一次。'
+            [void](Invoke-Script 'vdd-tasks-setup.ps1' $taskArgs)
+        }
+        $state.tasksRegistered = Test-Path -LiteralPath $taskMarker
+        Remove-Item -LiteralPath $taskMarker -Force -ErrorAction SilentlyContinue
+        if (-not $state.tasksRegistered) { throw '虚拟显示计划任务注册失败，未能通过读回验证。' }
     }
-    $state.tasksRegistered = Test-Path -LiteralPath $taskMarker
-    Remove-Item -LiteralPath $taskMarker -Force -ErrorAction SilentlyContinue
-    # 停止旧的切换可能让设备保持启用：注册尝试之后无论成败都关闭一次。
-    [void](Invoke-Script 'vdd-toggle.ps1' @('-Action', 'disable'))
-    if (-not $state.tasksRegistered) { Stop-Install '虚拟显示计划任务注册失败，未能通过读回验证。' }
 
-    # 再次校验驱动绑定（FinishVddTasks 末尾的 VerifyVddDriver）。
-    Test-VddDriver
+    # 5. 再次校验驱动绑定（FinishVddTasks 末尾的 VerifyVddDriver；驱动此前已失败则跳过）。
+    if (-not $failedBeforeTasks) { Invoke-Step { Test-VddDriver } }
 
-    # 5. 防火墙：先删旧规则，再添加入站 UDP 允许规则。
-    [void](& $NetshExe advfirewall firewall delete rule "name=$FirewallRule")
-    [void](& $NetshExe advfirewall firewall delete rule name=all dir=in "program=$hostExe")
-    $out = & $NetshExe advfirewall firewall add rule "name=$FirewallRule" dir=in action=allow "program=$hostExe" protocol=UDP profile=domain,private,public enable=yes
-    if ($LASTEXITCODE -ne 0) { Stop-Install "添加防火墙规则失败（netsh 退出码 $LASTEXITCODE）：$out" }
-    $state.firewall = $true
-
-    # 6. 检查显示布局是否被驱动安装改变（上游忽略其退出码）。
-    [void](Invoke-Script 'display-guard.ps1' @('-Action', 'check', '-Path', $layoutFile))
-
-    $state.ok = $true
-    Write-Result
-    exit 0
+    # 6. 防火墙：先删旧规则，再添加入站 UDP 允许规则。
+    Invoke-Step {
+        [void](& $NetshExe advfirewall firewall delete rule "name=$FirewallRule")
+        [void](& $NetshExe advfirewall firewall delete rule name=all dir=in "program=$hostExe")
+        $out = & $NetshExe advfirewall firewall add rule "name=$FirewallRule" dir=in action=allow "program=$hostExe" protocol=UDP profile=domain,private,public enable=yes
+        if ($LASTEXITCODE -ne 0) { throw "添加防火墙规则失败（netsh 退出码 $LASTEXITCODE）：$out" }
+        $state.firewall = $true
+    }
 } catch {
-    Stop-Install ('安装失败：' + $_.Exception.Message)
+    if (-not $script:firstError) { $script:firstError = '安装失败：' + $_.Exception.Message }
+} finally {
+    # 无论成败都执行：关闭虚拟显示设备（停止旧切换可能让它保持启用）、检查显示布局，然后写结果。
+    try { [void](Invoke-Script 'vdd-toggle.ps1' @('-Action', 'disable')) } catch {}
+    if ($layoutFile) { try { [void](Invoke-Script 'display-guard.ps1' @('-Action', 'check', '-Path', $layoutFile)) } catch {} }
+    try { $state.driverInstalled = [bool](Get-VddRegistration) } catch {}
+    $state.error = $script:firstError
+    $state.ok = (-not $script:firstError)
+    try { Write-Result } catch {}
+    if ($state.ok) { exit 0 } else { exit 1 }
 }

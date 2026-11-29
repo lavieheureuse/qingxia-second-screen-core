@@ -1,7 +1,11 @@
 # Always invoked by the uninstaller, including upgrades from older uninstall logs.
 # Remove only the exact driver package this application installed.
+# -Marker: ownership marker path (default: upstream's, beside the driver folder). The Qingxia
+# install scripts pass a protected ProgramData path that survives kernel updates.
+param([string]$Marker)
 $ErrorActionPreference = 'Stop'
-$marker = Join-Path $PSScriptRoot '..\driver\installed-by-eternalmonitor.txt'
+if (-not $Marker) { $Marker = Join-Path $PSScriptRoot '..\driver\installed-by-eternalmonitor.txt' }
+$marker = $Marker
 if (!(Test-Path $marker)) {
     Write-Output 'Preserving preexisting Virtual Display Driver.'
     return

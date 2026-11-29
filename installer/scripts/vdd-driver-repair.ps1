@@ -11,6 +11,9 @@
 #
 # Exit codes, which Setup turns into its messages (installer/EternalMonitor.iss):
 #   0 working or repaired   1 repair failed   10 another app installed the driver   11 files missing
+# -Marker: ownership marker path (default: upstream's, beside the driver folder). The Qingxia
+# install scripts pass a protected ProgramData path that survives kernel updates.
+param([string]$Marker)
 $ErrorActionPreference = 'Stop'
 $hardwareId = 'Root\MttVDD'
 $classGuid = '4D36E968-E325-11CE-BFC1-08002BE10318'
@@ -55,7 +58,8 @@ try {
 
     # The ownership rule of vdd-driver-remove.ps1: Setup recorded this exact vendor install
     # when it ran the vendor setup itself.
-    $marker = Join-Path $PSScriptRoot '..\driver\installed-by-eternalmonitor.txt'
+    if (-not $Marker) { $Marker = Join-Path $PSScriptRoot '..\driver\installed-by-eternalmonitor.txt' }
+    $marker = $Marker
     $registration = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VirtualDisplayDriver_is1',
         'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\VirtualDisplayDriver_is1' -ErrorAction SilentlyContinue |
         Where-Object { $_.InstallLocation -and $_.DisplayVersion } | Select-Object -First 1

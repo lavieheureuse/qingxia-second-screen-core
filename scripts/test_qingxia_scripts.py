@@ -53,6 +53,54 @@ class QingxiaScripts(unittest.TestCase):
         text = (UPSTREAM_SCRIPTS / "vdd-tasks-remove.ps1").read_text(encoding="utf-8-sig")
         self.assertIn("$TaskNamePrefix", text)
 
+    def test_toggle_script_runs_from_protected_programdata_copy(self):
+        text = read("install-driver.ps1")
+        self.assertIn("GetFolderPath('CommonApplicationData')", text)
+        self.assertIn("$DataScripts     = Join-Path $DataDir 'scripts'", text)
+        self.assertIn("$script:ScriptsDir = $DataScripts", text)
+        # Helpers (including the SYSTEM-task toggle script) run from the copy, never from CoreDir.
+        self.assertIn("Join-Path $ScriptsDir $Name", text)
+        self.assertNotRegex(text, r"Join-Path \$CoreDir '[^']*\.ps1'")
+        self.assertIn("Copy-Item", text)
+
+    def test_programdata_acl_is_protected(self):
+        text = read("install-driver.ps1")
+        self.assertIn("SetAccessRuleProtection($true, $false)", text)
+        self.assertIn("SetOwner($admins)", text)
+        self.assertIn("'ReadAndExecute'", text)
+        self.assertIn("S-1-5-32-545", text)
+        self.assertIn("S-1-5-18", text)
+        self.assertIn("ReparsePoint", text)
+
+    def test_marker_lives_under_programdata_and_is_passed_on(self):
+        marker_line = r"\$Marker\s*= Join-Path \$DataDir 'driver\installed-by-eternalmonitor\.txt'"
+        install = read("install-driver.ps1")
+        self.assertRegex(install, marker_line)
+        self.assertIn("'-Marker', $Marker", install)
+        uninstall = read("uninstall-driver.ps1")
+        self.assertIn("CommonApplicationData", uninstall)
+        self.assertRegex(uninstall, marker_line)
+        self.assertIn("-Marker $Marker", uninstall)
+        self.assertIn("Remove-Item -LiteralPath $DataDir", uninstall)
+        for name in ("vdd-driver-remove.ps1", "vdd-driver-repair.ps1"):
+            script = (UPSTREAM_SCRIPTS / name).read_text(encoding="utf-8-sig")
+            self.assertRegex(script, r"(?i)param\(\[string\]\$Marker\)", name)
+            self.assertIn(r"'..\driver\installed-by-eternalmonitor.txt'", script, name)
+
+    def test_install_cleans_up_in_finally(self):
+        text = read("install-driver.ps1")
+        self.assertIn("finally", text)
+        tail = text[text.index("finally"):]
+        self.assertIn("vdd-toggle.ps1' @('-Action', 'disable')", tail)
+        self.assertIn("display-guard.ps1' @('-Action', 'check'", tail)
+        self.assertIn("Write-Result", tail)
+        self.assertNotIn("Stop-Install", text)
+
+    def test_marker_written_before_driver_verify(self):
+        text = read("install-driver.ps1")
+        write = text.index("WriteAllText($Marker, $uninstaller")
+        self.assertLess(write, text.index("Test-VddDriver", write))
+
 
 if __name__ == "__main__":
     unittest.main()

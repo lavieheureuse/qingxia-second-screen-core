@@ -81,7 +81,7 @@ class QingxiaScripts(unittest.TestCase):
         self.assertIn("CommonApplicationData", uninstall)
         self.assertRegex(uninstall, marker_line)
         self.assertIn("-Marker $Marker", uninstall)
-        self.assertIn("Remove-Item -LiteralPath $DataDir", uninstall)
+        self.assertIn("Remove-TreeSafe $DataDir", uninstall)
         for name in ("vdd-driver-remove.ps1", "vdd-driver-repair.ps1"):
             script = (UPSTREAM_SCRIPTS / name).read_text(encoding="utf-8-sig")
             self.assertRegex(script, r"(?i)param\(\[string\]\$Marker\)", name)

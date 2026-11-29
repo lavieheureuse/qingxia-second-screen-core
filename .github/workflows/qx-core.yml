@@ -6,6 +6,11 @@ on:
     tags: ['qx-v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      version:
+        description: '内核版本号（只生成 artifact，不发布）'
+        required: false
+        default: '0.3.6-dev'
 
 permissions:
   contents: write
@@ -140,8 +145,10 @@ jobs:
       - name: Package core
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/qx-v')
         shell: pwsh
+        env:
+          QX_INPUT_VERSION: ${{ inputs.version }}
         run: |
-          $version = '0.3.6-1'
+          $version = if ($env:QX_INPUT_VERSION) { $env:QX_INPUT_VERSION } else { '0.3.6-dev' }
           if ($env:GITHUB_REF -like 'refs/tags/qx-v*') { $version = $env:GITHUB_REF_NAME.Substring('qx-v'.Length) }
           $dist = Join-Path $env:RUNNER_TEMP 'qx-dist'
           ./scripts/qingxia/package-core.ps1 -OutDir $dist -Version $version

@@ -319,6 +319,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn app_data_dir_prefers_override() {
+        let got = app_data_dir_from(
+            Some("D:\\pd\\host-data".into()),
+            Some("C:\\Users\\u\\AppData\\Roaming".into()),
+            None,
+        );
+        assert_eq!(got, Some(PathBuf::from("D:\\pd\\host-data")));
+    }
+
+    #[test]
+    fn app_data_dir_ignores_empty_override() {
+        let got = app_data_dir_from(Some("".into()), Some("C:\\R".into()), None);
+        assert_eq!(got, Some(PathBuf::from("C:\\R").join("EternalMonitor")));
+    }
+
+    #[test]
     fn old_settings_default_packet_size_and_new_settings_round_trip() {
         let old = r#"{"bitrate_mbps":15,"target_fps":60,"start_on_boot":false}"#;
         let parsed: SettingsFile = serde_json::from_str(old).unwrap();

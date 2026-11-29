@@ -101,6 +101,61 @@ class QingxiaScripts(unittest.TestCase):
         write = text.index("WriteAllText($Marker, $uninstaller")
         self.assertLess(write, text.index("Test-VddDriver", write))
 
+    def test_no_doubled_bom_in_touched_scripts(self):
+        paths = list(QINGXIA.glob("*.ps1")) + [
+            UPSTREAM_SCRIPTS / n
+            for n in ("vdd-driver-remove.ps1", "vdd-driver-repair.ps1", "vdd-tasks-remove.ps1")
+        ]
+        for path in paths:
+            raw = path.read_bytes()
+            self.assertFalse(raw.startswith(b"\xef\xbb\xbf\xef\xbb\xbf"), f"{path.name} starts with a doubled BOM")
+        # The Qingxia scripts hold Chinese text: PowerShell 5.1 needs exactly one BOM to read them as UTF-8.
+        for path in QINGXIA.glob("*.ps1"):
+            self.assertTrue(path.read_bytes().startswith(b"\xef\xbb\xbf"), f"{path.name} needs a single BOM")
+
+    @staticmethod
+    def code_lines(name):
+        return "\n".join(l for l in read(name).splitlines() if not l.lstrip().startswith("#"))
+
+    def test_junction_safe_delete_only(self):
+        for name in OWN:
+            code = self.code_lines(name)
+            self.assertNotRegex(code, r"Remove-Item[^\n]*-Recurse", name)
+        install = self.code_lines("install-driver.ps1")
+        uninstall = self.code_lines("uninstall-driver.ps1")
+        for code in (install, uninstall):
+            self.assertIn("rd /s /q", code)
+            self.assertIn(r"System32\cmd.exe", code)
+        self.assertIn("Remove-TreeSafe $DataDir", uninstall)
+
+    def test_existing_programdata_dir_is_checked_before_reuse(self):
+        text = read("install-driver.ps1")
+        self.assertIn("AreAccessRulesProtected", text)
+        self.assertIn("S-1-5-32-544", text)
+        self.assertIn("S-1-5-18", text)
+        init = text[text.index("function Initialize-DataDir"):text.index("function Assert-DataDirIntact")]
+        self.assertIn("-not (Test-OwnedProtected $ProgramDataRoot)", init)
+        self.assertIn("-not (Test-OwnedProtected $DataDir)", init)
+        self.assertLess(init.index("Remove-TreeSafe $DataDir"), init.index("ReadAllText($Marker)"))
+        self.assertNotIn("-Force", text[text.index("function New-ProtectedDir"):text.index("function Initialize-DataDir")].split("Set-ProtectedAcl")[0])
+
+    def test_dir_rechecked_before_registering_tasks(self):
+        text = read("install-driver.ps1")
+        self.assertIn("function Assert-DataDirIntact", text)
+        call = text.index("Assert-DataDirIntact", text.index("# 4."))
+        self.assertLess(call, text.index("Invoke-Script 'vdd-tasks-setup.ps1'"))
+        body = text[text.index("function Assert-DataDirIntact"):text.index("$dataReady = $false")]
+        self.assertIn("ReparsePoint", body)
+        self.assertIn("vdd-toggle.ps1", body)
+        self.assertIn("Test-OwnedProtected $DataDir", body)
+
+    def test_uninstall_keeps_folder_when_task_removal_fails(self):
+        code = self.code_lines("uninstall-driver.ps1")
+        self.assertIn("$tasksOk = ($LASTEXITCODE -eq 0)", code)
+        self.assertIn("Get-ScheduledTask", code)
+        self.assertIn("if ($tasksOk -and $driverOk", code)
+
+
 
 if __name__ == "__main__":
     unittest.main()

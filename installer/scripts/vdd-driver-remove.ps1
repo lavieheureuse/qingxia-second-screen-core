@@ -5,7 +5,6 @@
 param([string]$Marker)
 $ErrorActionPreference = 'Stop'
 if (-not $Marker) { $Marker = Join-Path $PSScriptRoot '..\driver\installed-by-eternalmonitor.txt' }
-$marker = $Marker
 if (!(Test-Path $marker)) {
     Write-Output 'Preserving preexisting Virtual Display Driver.'
     return

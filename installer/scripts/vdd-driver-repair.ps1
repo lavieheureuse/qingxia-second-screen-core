@@ -59,7 +59,6 @@ try {
     # The ownership rule of vdd-driver-remove.ps1: Setup recorded this exact vendor install
     # when it ran the vendor setup itself.
     if (-not $Marker) { $Marker = Join-Path $PSScriptRoot '..\driver\installed-by-eternalmonitor.txt' }
-    $marker = $Marker
     $registration = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VirtualDisplayDriver_is1',
         'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\VirtualDisplayDriver_is1' -ErrorAction SilentlyContinue |
         Where-Object { $_.InstallLocation -and $_.DisplayVersion } | Select-Object -First 1

@@ -28,6 +28,18 @@ jobs:
         shell: pwsh
         run: python scripts/test_qingxia_scripts.py
 
+      - name: Qingxia scripts parse check
+        shell: powershell
+        run: |
+          $failed = $false
+          foreach ($n in 'install-driver','uninstall-driver') {
+            $e = $null
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD "installer/qingxia/$n.ps1"), [ref]$null, [ref]$e)
+            "$n errors=$($e.Count) paramBlock=$($null -ne $ast.ParamBlock)"
+            if ($e.Count -gt 0 -or $null -eq $ast.ParamBlock) { $failed = $true }
+          }
+          if ($failed) { exit 1 }
+
       - name: Cache FFmpeg 7.1.1 shared SDK
         id: ffmpeg-cache
         uses: actions/cache@v4

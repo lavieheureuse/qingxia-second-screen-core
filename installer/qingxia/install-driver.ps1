@@ -1,4 +1,4 @@
-﻿﻿# 青匣副屏：驱动 / 计划任务 / 防火墙安装脚本（替代上游 Inno Setup 安装器）。
+﻿# 青匣副屏：驱动 / 计划任务 / 防火墙安装脚本（替代上游 Inno Setup 安装器）。
 # 必须以管理员运行（轻匣插件用 Start-Process -Verb RunAs 启动）。
 # 目录布局：<CoreDir>\qx-host.exe、<CoreDir>\driver\vdd-setup-x64.exe、<CoreDir>\scripts\*.ps1
 # 步骤与顺序对应 installer/EternalMonitor.iss 的 [Run] 段与 [Code] 过程。
@@ -107,29 +107,77 @@ function Set-ProtectedAcl([string]$Path) {
     Set-Acl -LiteralPath $Path -AclObject $acl
 }
 
-# 创建/重置 ProgramData 目录并复制辅助脚本。已存在的目录一律重置 ACL 并清空（保留归属标记内容）。
+# 联接点安全的删除：rd /s /q 不会跟随联接点；Remove-Item -Recurse 在 PS 5.1 中会。
+function Remove-TreeSafe([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return }
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        # 只删链接本身
+        if ($item.PSIsContainer) { [IO.Directory]::Delete($Path) } else { [IO.File]::Delete($Path) }
+    } elseif ($item.PSIsContainer) {
+        $cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
+        & $cmd /c rd /s /q "`"$Path`"" | Out-Null
+    } else {
+        [IO.File]::Delete($Path)
+    }
+    if (Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue) { throw "无法删除：$Path" }
+}
+
+# 目录是“我们的”：不是重解析点，所有者为 Administrators/SYSTEM，且 DACL 已受保护（不继承）。
+function Test-OwnedProtected([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $item -or -not $item.PSIsContainer) { return $false }
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+    $acl = Get-Acl -LiteralPath $Path
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    return (($owner -eq 'S-1-5-32-544' -or $owner -eq 'S-1-5-18') -and $acl.AreAccessRulesProtected)
+}
+
+# 创建受保护目录：不用 -Force（已存在则失败，不会沿用别人抢先创建的目录），建好立即施加 ACL。
+function New-ProtectedDir([string]$Path) {
+    New-Item -ItemType Directory -Path $Path | Out-Null
+    Set-ProtectedAcl $Path
+    if (-not (Test-OwnedProtected $Path)) { throw "受保护目录创建后校验失败：$Path" }
+}
+
+# 创建/重置 ProgramData 目录并复制辅助脚本。
+# 已存在但不是“我们的”（所有者非管理员/SYSTEM 或 DACL 未受保护）：整个删除后重建，不沿用其中的归属标记。
+# 已存在且是我们的：保留归属标记，旧脚本用联接点安全的方式清空。
 function Initialize-DataDir {
-    foreach ($dir in @($ProgramDataRoot, $DataDir)) {
-        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-        Set-ProtectedAcl $dir
-    }
     $savedMarker = $null
-    if (Test-Path -LiteralPath $Marker -PathType Leaf) { $savedMarker = [IO.File]::ReadAllText($Marker) }
-    foreach ($child in Get-ChildItem -LiteralPath $DataDir -Force) {
-        # 重解析点（符号链接/联接点）只删链接本身，绝不跟随进入。
-        if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-            if ($child.PSIsContainer) { [IO.Directory]::Delete($child.FullName) } else { [IO.File]::Delete($child.FullName) }
-        } else {
-            Remove-Item -LiteralPath $child.FullName -Recurse -Force
-        }
+    if ((Test-Path -LiteralPath $ProgramDataRoot) -and -not (Test-OwnedProtected $ProgramDataRoot)) {
+        Remove-TreeSafe $ProgramDataRoot
     }
-    New-Item -ItemType Directory -Path $DataScripts -Force | Out-Null
-    New-Item -ItemType Directory -Path (Split-Path -Parent $Marker) -Force | Out-Null
+    if (-not (Test-Path -LiteralPath $ProgramDataRoot)) { New-ProtectedDir $ProgramDataRoot }
+    if ((Test-Path -LiteralPath $DataDir) -and -not (Test-OwnedProtected $DataDir)) {
+        Remove-TreeSafe $DataDir
+    }
+    if (Test-Path -LiteralPath $DataDir) {
+        $markerItem = Get-Item -LiteralPath $Marker -Force -ErrorAction SilentlyContinue
+        if ($markerItem -and -not $markerItem.PSIsContainer -and -not ($markerItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            $savedMarker = [IO.File]::ReadAllText($Marker)
+        }
+        foreach ($child in Get-ChildItem -LiteralPath $DataDir -Force) { Remove-TreeSafe $child.FullName }
+    } else {
+        New-ProtectedDir $DataDir
+    }
+    New-Item -ItemType Directory -Path $DataScripts | Out-Null
+    New-Item -ItemType Directory -Path (Split-Path -Parent $Marker) | Out-Null
     if ($null -ne $savedMarker) { [IO.File]::WriteAllText($Marker, $savedMarker) }
     foreach ($file in Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1' -File) {
         if ($OwnScripts -contains $file.Name) { continue }
         Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $DataScripts $file.Name) -Force
     }
+}
+
+# 注册计划任务前的复核：SecondScreen、scripts、vdd-toggle.ps1 都不是重解析点，且 SecondScreen 由管理员/SYSTEM 拥有。
+function Assert-DataDirIntact {
+    foreach ($path in @($DataDir, $DataScripts, (Join-Path $DataScripts 'vdd-toggle.ps1'))) {
+        $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        if (-not $item) { throw "受保护的脚本目录不完整：$path" }
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "受保护的脚本目录被替换为重解析点：$path" }
+    }
+    if (-not (Test-OwnedProtected $DataDir)) { throw '受保护的脚本目录所有者或权限异常。' }
 }
 
 $dataReady = $false
@@ -202,6 +250,7 @@ try {
     # 4. 注册计划任务（FinishVddTasks：先试一次，未读回验证则重试一次）。任务执行的是 ProgramData 中的副本。
     Invoke-Step {
         if (-not $dataReady) { throw '受保护的脚本目录未就绪，无法注册计划任务。' }
+        Assert-DataDirIntact
         $taskArgs = @('-TaskNamePrefix', $TaskPrefix, '-ResultMarker', $taskMarker)
         [void](Invoke-Script 'vdd-tasks-setup.ps1' $taskArgs)
         if (-not (Test-Path -LiteralPath $taskMarker)) {

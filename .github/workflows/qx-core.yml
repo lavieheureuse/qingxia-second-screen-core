@@ -72,3 +72,62 @@ jobs:
 
       - name: Build host (release)
         run: cargo build --release -p eternal-host --locked
+
+      - name: Smoke test --control-stdio
+        shell: pwsh
+        run: |
+          $data = Join-Path $env:RUNNER_TEMP 'qx-host-data'
+          New-Item -ItemType Directory -Force $data | Out-Null
+          $psi = [System.Diagnostics.ProcessStartInfo]::new((Resolve-Path 'target\release\eternal-host.exe').Path, '--control-stdio')
+          $psi.UseShellExecute = $false
+          $psi.RedirectStandardInput = $true
+          $psi.RedirectStandardOutput = $true
+          $psi.RedirectStandardError = $true
+          $psi.Environment['ETERNAL_APP_DATA_DIR'] = $data
+          $p = [System.Diagnostics.Process]::Start($psi)
+          $out = $p.StandardOutput.ReadToEndAsync()
+          $err = $p.StandardError.ReadToEndAsync()
+          $p.StandardInput.WriteLine('{"type":"shutdown"}')
+          $p.StandardInput.Close()
+          $exited = $p.WaitForExit(30000)
+          if (-not $exited) { $p.Kill($true) ; $p.WaitForExit() }
+          $p.WaitForExit()
+          $stdout = $out.Result
+          $stderr = $err.Result
+          "--- stdout ---"; $stdout
+          "--- stderr (tail) ---"; ($stderr -split "`n" | Select-Object -Last 60) -join "`n"
+          if (-not $exited) { throw "host did not exit within 30 s" }
+          "exit code: $($p.ExitCode)"
+          $lines = @($stdout -split "`r?`n" | Where-Object { $_ -ne '' })
+          if ($lines.Count -eq 0) { throw "no stdout" }
+          $first = $lines[0] | ConvertFrom-Json
+          if ($first.type -ne 'ready') { throw "first stdout line is not ready: $($lines[0])" }
+          foreach ($l in $lines) { $null = $l | ConvertFrom-Json }  # stdout carries only JSON
+          if ($p.ExitCode -ne 0) { throw "exit code $($p.ExitCode)" }
+
+      - name: Smoke test --control-stdio (port in use)
+        shell: pwsh
+        run: |
+          $data = Join-Path $env:RUNNER_TEMP 'qx-host-data'
+          $udp = [System.Net.Sockets.UdpClient]::new(9876)
+          try {
+            $psi = [System.Diagnostics.ProcessStartInfo]::new((Resolve-Path 'target\release\eternal-host.exe').Path, '--control-stdio')
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardInput = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.Environment['ETERNAL_APP_DATA_DIR'] = $data
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $out = $p.StandardOutput.ReadToEndAsync()
+            $err = $p.StandardError.ReadToEndAsync()
+            $exited = $p.WaitForExit(30000)
+            if (-not $exited) { $p.Kill($true) }
+            $p.WaitForExit()
+            "--- stdout ---"; $out.Result
+            "--- stderr (tail) ---"; ($err.Result -split "`n" | Select-Object -Last 20) -join "`n"
+            if (-not $exited) { throw "host did not exit within 30 s" }
+            "exit code: $($p.ExitCode)"
+            $first = @($out.Result -split "`r?`n" | Where-Object { $_ -ne '' })[0] | ConvertFrom-Json
+            if ($first.type -ne 'error' -or $first.code -ne 'PORT_IN_USE') { throw "expected PORT_IN_USE, got: $($out.Result)" }
+            if ($p.ExitCode -ne 2) { throw "expected exit code 2, got $($p.ExitCode)" }
+          } finally { $udp.Close() }

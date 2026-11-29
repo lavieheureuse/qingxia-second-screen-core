@@ -15,6 +15,7 @@
 - 新增 `installer/qingxia/install-driver.ps1`、`uninstall-driver.ps1`（管理员运行，替代 Inno 安装器；结果写入 `-ResultFile` JSON），静态检查 `scripts/test_qingxia_scripts.py` 已加入 qx-core.yml。
 - `installer/scripts/vdd-tasks-remove.ps1` 新增 `-TaskNamePrefix` 参数（默认值保持上游）。
 - 安全加固：install-driver.ps1 把辅助脚本复制到受保护的 `%ProgramData%\Qingxia\SecondScreen\scripts`（继承关闭，SYSTEM/Administrators 完全控制，Users 只读执行），SYSTEM 计划任务只执行该副本；驱动归属标记也存放在该目录（`-Marker` 参数加入 `vdd-driver-remove.ps1`/`vdd-driver-repair.ps1`，默认值保持上游）；失败时仍会关闭虚拟显示并检查显示布局；卸载脚本在任务移除成功后删除该目录（用 `rd /s /q`，不跟随联接点）。
+- 控制模式 `--control-stdio`：新模块 `host/src/control_stdio.rs`，`main.rs` 少量接线（标注 `// 青匣:`）。视同 `ETERNAL_HEADLESS=1`，但不分配控制台、不装 Ctrl 处理；stdout 只输出行式 JSON 协议（ready/pairing/status/error），控制台日志改走 stderr；stdin 收 set-config/disconnect/shutdown，stdin EOF 等同 shutdown；监听端口被占用时报 `PORT_IN_USE`，退出码 2；本模式不传声音；端口参数可写在 `--control-stdio` 之后。qx-core.yml 新增两个冒烟步骤。
 
 （后续改动请在此追加）
 

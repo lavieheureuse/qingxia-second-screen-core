@@ -14,6 +14,12 @@ use tracing_subscriber::prelude::*;
 use tracing_subscriber::EnvFilter;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // 青匣: --control-stdio 视同 ETERNAL_HEADLESS=1（无窗口、不弹对话框），
+    // 在任何线程启动前设置环境变量。
+    let control_mode = eternal_host::control_stdio::requested();
+    if control_mode {
+        std::env::set_var("ETERNAL_HEADLESS", "1");
+    }
     // The Stream page's "Fix it" for a Windows Firewall block starts this
     // exe as administrator to change the firewall rules for this exe, and
     // nothing else: no settings, log, window or single-instance check.
@@ -54,6 +60,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(None) => return Ok(()),
         None => {
             let Some(instance) = eternal_host::single_instance::acquire() else {
+                // 青匣: 控制模式只报告，不唤起已有窗口。
+                if control_mode {
+                    eternal_host::control_stdio::emit(&eternal_host::control_stdio::Event::Error {
+                        code: "FATAL",
+                        message: "another host with this data directory is already running"
+                            .into(),
+                    });
+                    std::process::exit(1);
+                }
                 // Only a launch the user started brings the window up.
                 if !at_sign_in {
                     eprintln!("EternalMonitor is already running; showing its window");
@@ -72,10 +87,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let env_filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,mdns_sd=warn"));
-    let (stdout_writer, _stdout_guard) = logging::non_blocking_output(std::io::stdout());
+    // 青匣: 控制模式下 stdout 只走协议，控制台日志改写到 stderr（无 ANSI 颜色）。
+    let (stdout_writer, _stdout_guard) = if control_mode {
+        logging::non_blocking_output(std::io::stderr())
+    } else {
+        logging::non_blocking_output(std::io::stdout())
+    };
     let (memory_writer, _session_guard) = logging::MemoryLogWriter::start();
     let stdout_layer = tracing_subscriber::fmt::layer()
         .with_target(false)
+        .with_ansi(!control_mode)
         .with_writer(stdout_writer.with_max_level(tracing::Level::INFO))
         .with_filter(logging::MdnsDedupFilter::new());
     let memory_layer = tracing_subscriber::fmt::layer()
@@ -126,13 +147,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     eternal_host::updates::report_previous_update();
 
     let listen_port: u16 = std::env::args()
-        .nth(1)
+        .skip(1)
+        .find(|arg| arg != eternal_host::control_stdio::FLAG) // 青匣: 跳过控制模式参数
         .and_then(|s| s.parse().ok())
         .unwrap_or(9876);
+
+    // 青匣: 控制模式下监听端口被占用即报错退出（码 2），不像界面那样等端口释放。
+    if control_mode && !eternal_host::startup::port::check(listen_port) {
+        eternal_host::control_stdio::emit(&eternal_host::control_stdio::Event::Error {
+            code: "PORT_IN_USE",
+            message: format!("UDP port {listen_port} is in use by another program"),
+        });
+        error!(listen_port, "Stream port is in use; exiting (control-stdio)");
+        logging::flush_before_exit(_session_guard, _uploads, _stdout_guard);
+        eternal_host::startup::finish();
+        std::process::exit(2);
+    }
 
     // Initialize FFmpeg early so encoder probing works during GPU detection
     if let Err(e) = ffmpeg_next::init() {
         error!(error = %e, "FFmpeg init failed");
+        if control_mode {
+            // 青匣
+            eternal_host::control_stdio::emit(&eternal_host::control_stdio::Event::Error {
+                code: "FFMPEG_INIT",
+                message: e.to_string(),
+            });
+        }
         return Err(eternal_host::startup::fatal(e).into());
     }
     eternal_host::diagnostics::install_ffmpeg_logging();
@@ -234,7 +275,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .store(overrides.hevc.value, std::sync::atomic::Ordering::SeqCst);
     shared
         .audio_enabled
-        .store(persisted.stream_audio, std::sync::atomic::Ordering::SeqCst);
+        // 青匣: 控制模式本期不传声音。
+        .store(
+            persisted.stream_audio && !control_mode,
+            std::sync::atomic::Ordering::SeqCst,
+        );
     *shared.vdd_orientation.lock() = persisted.vdd_orientation;
 
     if persisted.listen_on != eternal_host::network::ListenOn::All {
@@ -302,6 +347,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    // 青匣: gpu_info 随后移入 supervisor，先取出 ready 事件要的字段。
+    let control_ready = eternal_host::control_stdio::Event::Ready {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        gpu: gpu_info.name.clone(),
+        encoder: gpu_info.codec_display_name.clone(),
+        port: listen_port,
+    };
     let supervisor_thread = std::thread::spawn(move || {
         eternal_host::supervisor::run(listen_port, shared, gpu_info, supervisor_tx, supervisor_rx);
     });
@@ -406,14 +458,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             libc::signal(libc::SIGTERM, handler as libc::sighandler_t);
             libc::signal(libc::SIGINT, handler as libc::sighandler_t);
         }
+        // 青匣: 控制模式不分配控制台、不装 Ctrl 处理，由 stdin 控制退出。
+        if control_mode {
+            eternal_host::control_stdio::start(
+                gui_control.clone(),
+                control_ready,
+                &SHUTDOWN_REQUESTED,
+            );
+        }
         #[cfg(windows)]
         unsafe {
-            eternal_host::console::ensure_console();
-            if let Err(error) = windows::Win32::System::Console::SetConsoleCtrlHandler(
-                Some(on_console_control),
-                true,
-            ) {
-                tracing::warn!(%error, "Could not register the console shutdown handler");
+            if !control_mode {
+                eternal_host::console::ensure_console();
+                if let Err(error) = windows::Win32::System::Console::SetConsoleCtrlHandler(
+                    Some(on_console_control),
+                    true,
+                ) {
+                    tracing::warn!(%error, "Could not register the console shutdown handler");
+                }
             }
         }
         let log_e2e = std::env::var("ETERNAL_E2E_LOG").is_ok_and(|v| v == "1");
